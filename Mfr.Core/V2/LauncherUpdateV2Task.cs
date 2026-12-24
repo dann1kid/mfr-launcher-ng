@@ -1,3 +1,5 @@
+using Mfr.Core.Exceptions;
+using Mfr.Core.Network;
 using Mfr.Core.Platform;
 using Mfr.Core.Tasks;
 using Mfr.Protocol.Dto;
@@ -21,14 +23,14 @@ public sealed class LauncherUpdateV2Task(LauncherServicesV2 services, IPlatformS
         try
         {
             Describe("Скачивание обновления");
-            await services.Downloader.DownloadToFileAsync(files.Host, files.LauncherStorage, tempFile, ct, hash).ConfigureAwait(false);
+            await DownloadAsync(files, tempFile, hash, ct).ConfigureAwait(false);
             if (new FileInfo(tempFile).Length != files.Size)
                 throw new InvalidOperationException("Размер обновления лаунчера не совпадает");
 
             Describe("Установка обновления");
             Report(100);
             ct.ThrowIfCancellationRequested();
-            installer.ReplaceAndRestart(tempFile);
+            installer.ReplaceAndRestart(tempFile, hash, ct);
             return null;
         }
         finally
@@ -37,6 +39,47 @@ public sealed class LauncherUpdateV2Task(LauncherServicesV2 services, IPlatformS
             TryDelete(tempFile + ".part");
         }
     }
+
+    private async Task DownloadAsync(LauncherDistributionResponse files, string path, byte[] hash, CancellationToken ct)
+    {
+        const int maxAttempts = 5;
+        long received = 0;
+        void OnBytes(long count)
+        {
+            received += count;
+            int percent = (int)Math.Min(99, received * 100.0 / files.Size);
+            if (percent != Progress) Report(percent);
+        }
+
+        for (var attempt = 1; ; attempt++)
+        {
+            // При ответе 206 загрузчик сам сообщает смещение, при 200 начинает с нуля.
+            received = 0;
+            services.Downloader.ProgressBytes += OnBytes;
+            try
+            {
+                await services.Downloader.DownloadToFileAsync(files.Host, files.LauncherStorage, path, ct, hash)
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (Exception error) when (IsTransient(error))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (attempt == maxAttempts)
+                    throw new DownloadFileException("Не удалось скачать обновление. Проверьте соединение и повторите попытку.", error);
+            }
+            finally
+            {
+                services.Downloader.ProgressBytes -= OnBytes;
+            }
+            await Task.Delay(Backoff.Delay(attempt), ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsTransient(Exception error) => error is
+        DownloadFileException { StatusCode: >= 500 and <= 599 } or
+        HttpRequestException or IOException or DownloadStalledException or
+        OperationCanceledException { InnerException: TimeoutException };
 
     private static byte[] ValidateDistribution(LauncherDistributionResponse files)
     {

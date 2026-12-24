@@ -23,6 +23,9 @@ public sealed class LauncherUpdateTests : HttpMessageHandler, IPlatformSelfUpdat
     private string? _version = "4.0.0.1";
     private byte[]? _installed;
     private CancellationTokenSource? _cancel;
+    private Func<HttpRequestMessage, HttpResponseMessage>? _download;
+    private bool _metadataUnavailable;
+    private bool _timeout;
     private bool _wrongSize;
     private bool _wrongHash;
 
@@ -48,6 +51,16 @@ public sealed class LauncherUpdateTests : HttpMessageHandler, IPlatformSelfUpdat
     {
         _requests.Add(request);
         if (request.RequestUri!.AbsolutePath == "/client") _cancel?.Cancel();
+        if (request.RequestUri.AbsolutePath == "/v3/launcher/version" && _timeout)
+        {
+            _timeout = false;
+            throw new TaskCanceledException("Timeout", new TimeoutException());
+        }
+        if (request.RequestUri.AbsolutePath == "/v3/launcher/files" && _metadataUnavailable)
+        {
+            _metadataUnavailable = false;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        }
         return Task.FromResult(request.RequestUri!.AbsolutePath switch
         {
             "/ping" => new HttpResponseMessage(HttpStatusCode.OK),
@@ -57,14 +70,62 @@ public sealed class LauncherUpdateTests : HttpMessageHandler, IPlatformSelfUpdat
             "/v3/launcher/files" => Json(new { host = "https://cdn.test", launcher_storage = "client",
                 size = _binary.Length + (_wrongSize ? 1 : 0),
                 sha256 = _wrongHash ? new string('0', 64) : Convert.ToHexStringLower(SHA256.HashData(_binary)) }),
-            "/client" => new HttpResponseMessage { Content = new ByteArrayContent(_binary) },
+            "/client" => _download?.Invoke(request) ?? new HttpResponseMessage { Content = new ByteArrayContent(_binary) },
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
     }
 
     private static HttpResponseMessage Json(object body) => new() { Content = JsonContent.Create(body) };
 
-    void IPlatformSelfUpdate.ReplaceAndRestart(string downloadedExePath) => _installed = File.ReadAllBytes(downloadedExePath);
+    void IPlatformSelfUpdate.ReplaceAndRestart(string downloadedExePath, byte[] sha256, CancellationToken ct) => _installed = File.ReadAllBytes(downloadedExePath);
+
+    [Fact] // БТ-10.1, БТ-9.2
+    public async Task VersionTimeoutAndDistributionUnavailableAreRetried()
+    {
+        _timeout = _metadataUnavailable = true;
+        await new LauncherUpdateV2Task(_services, this).Execute(null);
+        Assert.Equal(2, _requests.Count(r => r.RequestUri!.AbsolutePath == "/v3/launcher/version"));
+        Assert.Equal(2, _requests.Count(r => r.RequestUri!.AbsolutePath == "/v3/launcher/files"));
+        Assert.Equal(_binary, _installed);
+    }
+
+    [Fact] // БТ-9.6, БТ-10.1
+    public async Task GatewayErrorIsRetriedAndProgressTracksBytes()
+    {
+        var attempts = 0;
+        _download = _ => ++attempts == 1
+            ? new HttpResponseMessage(HttpStatusCode.BadGateway)
+            : new HttpResponseMessage { Content = new StreamContent(new SplitStream(_binary)) };
+        var task = new LauncherUpdateV2Task(_services, this);
+        var progress = new List<int>();
+        task.ProgressChanged += progress.Add;
+        await task.Execute(null);
+        Assert.Equal(2, attempts);
+        Assert.Contains(50, progress);
+        Assert.Equal(100, progress.Last());
+        Assert.Equal(_binary, _installed);
+    }
+
+    private sealed class SplitStream(byte[] bytes, bool disconnect = false) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (disconnect && Position > 0) throw new IOException("Обрыв соединения");
+            return base.ReadAsync(buffer[..Math.Min((int)Length / 2, buffer.Length)], ct);
+        }
+    }
+
+    [Fact] // БТ-9.6
+    public async Task InterruptedDownloadResumesFromFirstMissingByte()
+    {
+        var offset = _binary.Length / 2;
+        _download = request => request.Headers.Range is null
+            ? new HttpResponseMessage { Content = new StreamContent(new SplitStream(_binary, true)) }
+            : new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(_binary[offset..]) };
+        await new LauncherUpdateV2Task(_services, this).Execute(null);
+        Assert.Equal(offset, _requests.Last().Headers.Range!.Ranges.Single().From);
+        Assert.Equal(_binary, _installed);
+    }
 
     [Fact] // БТ-9.2, БТ-9.3
     public async Task VerifiedDistributionReachesInstallerWithSameIdentityAndRegion()
