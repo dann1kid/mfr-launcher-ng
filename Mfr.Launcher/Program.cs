@@ -15,7 +15,7 @@ internal static class Program
         System.AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             System.IO.File.AppendAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "crash.log"),
                 $"[{DateTime.Now:HH:mm:ss.fff}] {e.ExceptionObject}\n");
-        if (!AcquireSingleInstance())
+        if (!AcquireSingleInstance(args.Contains("--after-update")))
         {
             return; // первый экземпляр уже работает — попросили его показаться и выходим
         }
@@ -37,10 +37,16 @@ internal static class Program
         }
     }
 
-    private static bool AcquireSingleInstance()
+    private static bool AcquireSingleInstance(bool afterUpdate)
     {
         var folderTag = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(AppContext.BaseDirectory)));
         _instanceMutex = new Mutex(initiallyOwned: true, $"MFR-Launcher-{folderTag}", out var createdNew);
+        // Обновлённый процесс может стартовать раньше завершения предыдущего.
+        if (!createdNew && afterUpdate)
+        {
+            try { createdNew = _instanceMutex.WaitOne(TimeSpan.FromSeconds(15)); }
+            catch (AbandonedMutexException) { createdNew = true; }
+        }
         if (createdNew)
         {
             // «показаться» от второго запуска — только на Windows:

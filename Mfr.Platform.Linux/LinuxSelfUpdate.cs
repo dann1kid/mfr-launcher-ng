@@ -3,34 +3,34 @@ using Mfr.Core.Platform;
 
 namespace Mfr.Platform.Linux;
 
-/// <summary>
-/// На Linux exe можно заменить in-place пока процесс ещё жив (unlink + rename).
-/// UseShellExecute=false — не тянет System.IO.Pipes.
-/// </summary>
 public sealed class LinuxSelfUpdate : IPlatformSelfUpdate
 {
     public void ReplaceAndRestart(string downloadedExePath)
     {
         var executablePath = Environment.ProcessPath
             ?? throw new InvalidOperationException("Не удалось определить путь клиента");
+        if (Path.GetFileNameWithoutExtension(executablePath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Для самообновления нужен самостоятельный лаунчер");
 
-        // Linux позволяет перезаписать запущенный бинарник через rename
-        File.Copy(downloadedExePath, executablePath, overwrite: true);
-
-        // chmod +x
-        Process.Start(new ProcessStartInfo
+        var oldPath = executablePath + ".old";
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        File.SetUnixFileMode(downloadedExePath, File.GetUnixFileMode(executablePath));
+        File.Replace(downloadedExePath, executablePath, oldPath);
+        try
         {
-            FileName = "/usr/bin/chmod",
-            Arguments = $"+x \"{executablePath}\"",
-            UseShellExecute = false,
-        })?.WaitForExit(5000);
-
-        Process.Start(new ProcessStartInfo
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = executablePath,
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(executablePath)!,
+                ArgumentList = { "--after-update" },
+            }) ?? throw new InvalidOperationException("Не удалось перезапустить лаунчер");
+        }
+        catch
         {
-            FileName = executablePath,
-            UseShellExecute = false,
-            WorkingDirectory = Path.GetDirectoryName(executablePath) ?? AppContext.BaseDirectory,
-        });
+            File.Move(oldPath, executablePath, overwrite: true);
+            throw;
+        }
         Environment.Exit(0);
     }
 }

@@ -77,8 +77,8 @@ public class ContractTests
     [InlineData("/v2/game/{channel}/version")]
     [InlineData("/v2/game/channels")]
     [InlineData("/v1/game/files")]
-    [InlineData("/v2/launcher/version")]
-    [InlineData("/v2/launcher/files")]
+    [InlineData("/v3/launcher/version")]
+    [InlineData("/v3/launcher/files")]
     public void Paths_ClientCalls_AreDeclaredInContract(string path) =>
         Assert.Contains(path, Parsed.Value.Paths());
 
@@ -89,7 +89,7 @@ public class ContractTests
         {
             "/ping", "/v1/game/version", "/v2/game/{channel}/version", "/v2/game/channels",
             "/v1/game/files", "/v1/launcher/version", "/v2/launcher/version",
-            "/v1/launcher/files", "/v2/launcher/files",
+            "/v1/launcher/files", "/v2/launcher/files", "/v3/launcher/version", "/v3/launcher/files",
         };
         var inContract = Parsed.Value.Paths();
         Assert.True(known.IsSupersetOf(inContract),
@@ -104,10 +104,12 @@ public class ContractTests
     [InlineData("/v1/game/files", "os")]
     [InlineData("/v1/game/files", "version")]
     [InlineData("/v1/game/files", "region")]
-    [InlineData("/v2/launcher/version", "os")]
-    [InlineData("/v2/launcher/files", "os")]
-    [InlineData("/v2/launcher/files", "version")]
-    [InlineData("/v2/launcher/files", "region")]
+    [InlineData("/v3/launcher/version", "os")]
+    [InlineData("/v3/launcher/version", "X-Client-ID")]
+    [InlineData("/v3/launcher/files", "X-Client-ID")]
+    [InlineData("/v3/launcher/files", "os")]
+    [InlineData("/v3/launcher/files", "version")]
+    [InlineData("/v3/launcher/files", "region")]
     public void Parameters_DeclaredInContract(string path, string parameter) =>
         Assert.Contains(parameter, Parsed.Value.Parameters(path));
 
@@ -148,19 +150,19 @@ public class ContractTests
         Assert.Equal("compressed_schema", JsonNameOf(typeof(GameSchemaResponse), nameof(GameSchemaResponse.CompressedSchema)));
     }
 
-    [Fact] // LauncherSchemaResponse: все четыре поля обязательны
-    public void DtoLauncherSchema_MatchesContract()
+    [Fact] // LauncherDistributionResponse: все четыре поля обязательны
+    public void DtoLauncherDistribution_MatchesContract()
     {
         var parsed = Parsed.Value;
-        Assert.True(parsed.IsRequired("LauncherSchemaResponse", "host"));
-        Assert.True(parsed.IsRequired("LauncherSchemaResponse", "launcher_storage"));
-        Assert.True(parsed.IsRequired("LauncherSchemaResponse", "jdk"));
-        Assert.True(parsed.IsRequired("LauncherSchemaResponse", "jdk_storage"));
+        Assert.True(parsed.IsRequired("LauncherDistributionResponse", "host"));
+        Assert.True(parsed.IsRequired("LauncherDistributionResponse", "launcher_storage"));
+        Assert.True(parsed.IsRequired("LauncherDistributionResponse", "sha256"));
+        Assert.True(parsed.IsRequired("LauncherDistributionResponse", "size"));
 
-        Assert.Equal("host", JsonNameOf(typeof(LauncherSchemaResponse), nameof(LauncherSchemaResponse.Host)));
-        Assert.Equal("launcher_storage", JsonNameOf(typeof(LauncherSchemaResponse), nameof(LauncherSchemaResponse.LauncherStorage)));
-        Assert.Equal("jdk", JsonNameOf(typeof(LauncherSchemaResponse), nameof(LauncherSchemaResponse.Jdk)));
-        Assert.Equal("jdk_storage", JsonNameOf(typeof(LauncherSchemaResponse), nameof(LauncherSchemaResponse.JdkStorage)));
+        Assert.Equal("host", JsonNameOf(typeof(LauncherDistributionResponse), nameof(LauncherDistributionResponse.Host)));
+        Assert.Equal("launcher_storage", JsonNameOf(typeof(LauncherDistributionResponse), nameof(LauncherDistributionResponse.LauncherStorage)));
+        Assert.Equal("sha256", JsonNameOf(typeof(LauncherDistributionResponse), nameof(LauncherDistributionResponse.Sha256)));
+        Assert.Equal("size", JsonNameOf(typeof(LauncherDistributionResponse), nameof(LauncherDistributionResponse.Size)));
     }
 
     private static string? JsonNameOf(Type dto, string property) =>

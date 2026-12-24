@@ -77,13 +77,17 @@ public sealed class ApiClientV2
         GetAsync<GameSchemaResponse>(
             $"{Base(region)}/v1/game/files?os={Os}&version={Uri.EscapeDataString(version)}&region={region}", ct);
 
-    public Task<string> GetLauncherVersion(Region region, CancellationToken ct = default) =>
-        GetAsync<VersionId>($"{Base(region)}/v2/launcher/version?os={Os}", ct)
-            .ContinueWith(t => t.Result.Id, ct);
+    public async Task<string?> GetLauncherVersion(Region region, CancellationToken ct = default)
+    {
+        using var response = await GetWithRetriesAsync($"{Base(region)}/v3/launcher/version?os={Os}", ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.ServiceUnavailable) return null;
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<VersionId>(cancellationToken: ct).ConfigureAwait(false))?.Id;
+    }
 
-    public Task<LauncherSchemaResponse> GetLauncherFiles(string version, Region region, CancellationToken ct = default) =>
-        GetAsync<LauncherSchemaResponse>(
-            $"{Base(region)}/v2/launcher/files?os={Os}&version={Uri.EscapeDataString(version)}&region={region}", ct);
+    public Task<LauncherDistributionResponse> GetLauncherFiles(string version, Region region, CancellationToken ct = default) =>
+        GetAsync<LauncherDistributionResponse>(
+            $"{Base(region)}/v3/launcher/files?os={Os}&version={Uri.EscapeDataString(version)}&region={region}", ct);
 
     /// <summary>Latency of a region in ms, or null when unreachable (5s timeouts).</summary>
     public async Task<int?> PingAsync(string baseUrl, CancellationToken ct = default)

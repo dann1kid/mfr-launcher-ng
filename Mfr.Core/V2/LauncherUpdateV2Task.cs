@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using Mfr.Core.Platform;
 using Mfr.Core.Tasks;
 
 namespace Mfr.Core.V2;
@@ -11,6 +11,9 @@ public static class LauncherVersions
 {
     public static bool IsStrictlyGreater(string? server, string? current)
     {
+        const string snapshot = "-SNAPSHOT";
+        if (current?.EndsWith(snapshot, StringComparison.Ordinal) == true)
+            current = current[..^snapshot.Length];
         if (TryParse(server, out var serverParts) && TryParse(current, out var currentParts))
         {
             for (var i = 0; i < Math.Max(serverParts.Length, currentParts.Length); i++)
@@ -35,7 +38,7 @@ public static class LauncherVersions
         var parsed = new int[pieces.Length];
         for (var i = 0; i < pieces.Length; i++)
         {
-            if (!int.TryParse(pieces[i], out parsed[i]) || parsed[i] < 0) return false;
+            if (!int.TryParse(pieces[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out parsed[i])) return false;
         }
         parts = parsed;
         return true;
@@ -43,88 +46,48 @@ public static class LauncherVersions
 }
 
 /// <summary>
-/// Самообновление клиента (БТ-9): канал /v2/launcher/*, скачивание объекта выкладки,
-/// проверка загруженного файла до замены и замена своего exe с перезапуском.
+/// Самообновление по БТ-9.2 и БТ-9.3.
 /// </summary>
-public sealed class LauncherUpdateV2Task(LauncherServicesV2 services) : LauncherTask<object?, object?>(services.Core)
+public sealed class LauncherUpdateV2Task(LauncherServicesV2 services, IPlatformSelfUpdate installer)
+    : LauncherTask<object?, object?>(services.Core)
 {
     protected override async Task<object?> Action(object? parameters, CancellationToken ct)
     {
         Describe("Подготовка к обновлению клиента");
-        var version = await services.Api.GetLauncherVersion(services.Region, ct).ConfigureAwait(false);
-        var files = await services.Api.GetLauncherFiles(version, services.Region, ct).ConfigureAwait(false);
+        var region = services.Region;
+        var version = await services.CheckLauncherAsync(region, ct).ConfigureAwait(false);
+        if (version is null || !LauncherVersions.IsStrictlyGreater(version, Services.Options.Version))
+            throw new InvalidOperationException("Новая версия лаунчера больше недоступна");
 
-        var tempFile = Path.Combine(Path.GetTempPath(), $"MFR_launcher_update_{Guid.NewGuid():N}");
+        var files = await services.Api.GetLauncherFiles(version, region, ct).ConfigureAwait(false);
+        if (files.Size <= 0 || files.Sha256 is not { Length: 64 } || !files.Sha256.All(char.IsAsciiHexDigit)
+            || !Uri.TryCreate(files.Host, UriKind.Absolute, out var host) || host.Scheme != Uri.UriSchemeHttps
+            || string.IsNullOrWhiteSpace(files.LauncherStorage))
+            throw new InvalidOperationException("Некорректное описание обновления лаунчера");
+
+        var tempFile = Path.Combine(AppContext.BaseDirectory, $"launcher-{Guid.NewGuid():N}.tmp");
         try
         {
             Describe("Скачивание обновления");
-            await services.Downloader.DownloadToFileAsync(files.Host, files.LauncherStorage, tempFile, ct).ConfigureAwait(false);
-
-            Describe("Проверка обновления");
-            Report(90);
-            if (!IsExecutableFile(tempFile))
-            {
-                throw new InvalidOperationException("Скачанный файл клиента повреждён");
-            }
+            await services.Downloader.DownloadToFileAsync(files.Host, files.LauncherStorage, tempFile, ct,
+                Convert.FromHexString(files.Sha256)).ConfigureAwait(false);
+            if (new FileInfo(tempFile).Length != files.Size)
+                throw new InvalidOperationException("Размер обновления лаунчера не совпадает");
 
             Describe("Установка обновления");
             Report(100);
-            var executablePath = Environment.ProcessPath
-                ?? throw new InvalidOperationException("Не удалось определить путь клиента");
-            var oldPath = executablePath + ".old";
-            try { File.Delete(oldPath); } catch (IOException) { }
-            File.Move(executablePath, oldPath);
-            try
-            {
-                File.Copy(tempFile, executablePath);
-            }
-            catch (Exception)
-            {
-                File.Move(oldPath, executablePath, overwrite: true);
-                throw;
-            }
-            RestartViaShell(executablePath);
-            Environment.Exit(0);
+            ct.ThrowIfCancellationRequested();
+            installer.ReplaceAndRestart(tempFile);
             return null;
         }
         finally
         {
-            try { File.Delete(tempFile); } catch (IOException) { }
+            foreach (var path in new[] { tempFile, tempFile + ".part" })
+            {
+                try { File.Delete(path); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
-    }
-
-    private static bool IsExecutableFile(string path)
-    {
-        try
-        {
-            using var stream = File.OpenRead(path);
-            if (stream.Length < 1024) return false;
-            return stream.ReadByte() == 'M' && stream.ReadByte() == 'Z';
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Перезапуск через ОС-оболочку: Process.Start на Unix тянет
-    /// System.IO.Pipes (не попадает в single-file bundle). sh -c exec
-    /// заменяет текущий процесс без промежуточного Process.Start.
-    /// </summary>
-    private static void RestartViaShell(string executablePath)
-    {
-        var workingDir = Path.GetDirectoryName(executablePath) ?? AppContext.BaseDirectory;
-        if (OperatingSystem.IsWindows())
-        {
-            Process.Start(new ProcessStartInfo { FileName = executablePath, UseShellExecute = true });
-            return;
-        }
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = "/bin/sh",
-            Arguments = $"-c 'cd \"{workingDir}\" && exec \"{executablePath}\"'",
-            UseShellExecute = false,
-        });
     }
 }

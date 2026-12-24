@@ -21,12 +21,12 @@ public sealed record GameSchemaResponse(
     [property: JsonPropertyName("compressed_files")] string? CompressedFiles,
     [property: JsonPropertyName("compressed_schema")] string? CompressedSchema);
 
-/// <summary>`/v2/launcher/files` — launcher binary + JDK objects.</summary>
-public sealed record LauncherSchemaResponse(
+/// <summary>`/v3/launcher/files` — дистрибутив и данные для проверки.</summary>
+public sealed record LauncherDistributionResponse(
     [property: JsonPropertyName("host")] string Host,
     [property: JsonPropertyName("launcher_storage")] string LauncherStorage,
-    [property: JsonPropertyName("jdk")] string Jdk,
-    [property: JsonPropertyName("jdk_storage")] string JdkStorage);
+    [property: JsonPropertyName("sha256")] string Sha256,
+    [property: JsonPropertyName("size")] long Size);
 
 public enum Region
 {

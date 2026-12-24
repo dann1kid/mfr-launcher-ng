@@ -28,6 +28,22 @@ public sealed class V2LifecycleService : IDisposable
     public V2LifecycleService(LauncherServicesV2 services)
     {
         _services = services;
+        services.LauncherChecked += OnLauncherChecked;
+    }
+
+    private void OnLauncherChecked(string? launcherVersion)
+    {
+        if (launcherVersion != ServerLauncherVersion)
+        {
+            ServerLauncherVersion = launcherVersion;
+            LauncherVersionChanged?.Invoke(launcherVersion);
+        }
+        var updateAvailable = LauncherVersions.IsStrictlyGreater(launcherVersion, _services.Core.Options.Version);
+        if (updateAvailable != LauncherUpdateAvailable)
+        {
+            LauncherUpdateAvailable = updateAvailable;
+            LauncherUpdateAvailableChanged?.Invoke(updateAvailable);
+        }
     }
 
     /// <summary>
@@ -283,23 +299,7 @@ public sealed class V2LifecycleService : IDisposable
                 }
             }
 
-            // NOTE: the server's launcher version tracks the JAVA client; the native
-            // client's own update channel is defined separately (GitHub release or a
-            // dedicated server field) — surfaced for information, never a nag prompt
-            var launcherVersion = await _services.Api.GetLauncherVersion(_services.Region, _shutdown.Token).ConfigureAwait(false);
-            if (launcherVersion != ServerLauncherVersion)
-            {
-                ServerLauncherVersion = launcherVersion;
-                LauncherVersionChanged?.Invoke(launcherVersion);
-            }
-            // ВЫКЛЮЧЕНО: на сервере зарегистрирован Java-клиент (3.3.1), не наш нативный.
-            // Включить после регистрации нативного клиента автором.
-            var updateAvailable = false; // LauncherVersions.IsStrictlyGreater(launcherVersion, _services.Core.Options.Version);
-            if (updateAvailable != LauncherUpdateAvailable)
-            {
-                LauncherUpdateAvailable = updateAvailable;
-                LauncherUpdateAvailableChanged?.Invoke(updateAvailable);
-            }
+            await _services.CheckLauncherAsync(_services.Region, _shutdown.Token).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException ||
                                           exception.InnerException is TimeoutException)
@@ -394,6 +394,7 @@ public sealed class V2LifecycleService : IDisposable
 
     public void Dispose()
     {
+        _services.LauncherChecked -= OnLauncherChecked;
         _shutdown.Cancel();
         _serverTimer.Dispose();
         _statusTimer.Dispose();
