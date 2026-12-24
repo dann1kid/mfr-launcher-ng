@@ -12,12 +12,6 @@ public sealed record GameUpdateStatus(string CurrentVersion, string? ServerVersi
     public bool NeedUpdate => ServerVersion is not null && ServerVersion != CurrentVersion;
 }
 
-/// <summary>
-/// v2 application lifecycle: loads persisted
-/// state, restores the installed schema, and runs the online polling loops —
-/// region availability, compatibility lines, game/launcher update statuses.
-/// Exposes observable state for the UI layer.
-/// </summary>
 public sealed class V2LifecycleService : IDisposable
 {
     private readonly LauncherServicesV2 _services;
@@ -28,6 +22,21 @@ public sealed class V2LifecycleService : IDisposable
     public V2LifecycleService(LauncherServicesV2 services)
     {
         _services = services;
+        services.LauncherChecked += OnLauncherChecked;
+    }
+
+    private void OnLauncherChecked(string? launcherVersion, bool updateAvailable)
+    {
+        if (launcherVersion != ServerLauncherVersion)
+        {
+            ServerLauncherVersion = launcherVersion;
+            LauncherVersionChanged?.Invoke(launcherVersion);
+        }
+        if (updateAvailable != LauncherUpdateAvailable)
+        {
+            LauncherUpdateAvailable = updateAvailable;
+            LauncherUpdateAvailableChanged?.Invoke(updateAvailable);
+        }
     }
 
     /// <summary>
@@ -199,11 +208,6 @@ public sealed class V2LifecycleService : IDisposable
         LocationChanged?.Invoke(region);
     }
 
-    /// <summary>
-    /// One pass of the hourly status refresh: channels, game version of the
-    /// selected line, freshest-line notice, launcher version
-    ///.
-    /// </summary>
     public async Task RefreshStatusesAsync()
     {
         if (_shutdown.IsCancellationRequested || !_onlineMode || !ServerConnection)
@@ -283,23 +287,7 @@ public sealed class V2LifecycleService : IDisposable
                 }
             }
 
-            // NOTE: the server's launcher version tracks the JAVA client; the native
-            // client's own update channel is defined separately (GitHub release or a
-            // dedicated server field) — surfaced for information, never a nag prompt
-            var launcherVersion = await _services.Api.GetLauncherVersion(_services.Region, _shutdown.Token).ConfigureAwait(false);
-            if (launcherVersion != ServerLauncherVersion)
-            {
-                ServerLauncherVersion = launcherVersion;
-                LauncherVersionChanged?.Invoke(launcherVersion);
-            }
-            // ВЫКЛЮЧЕНО: на сервере зарегистрирован Java-клиент (3.3.1), не наш нативный.
-            // Включить после регистрации нативного клиента автором.
-            var updateAvailable = false; // LauncherVersions.IsStrictlyGreater(launcherVersion, _services.Core.Options.Version);
-            if (updateAvailable != LauncherUpdateAvailable)
-            {
-                LauncherUpdateAvailable = updateAvailable;
-                LauncherUpdateAvailableChanged?.Invoke(updateAvailable);
-            }
+            await _services.GetLauncherUpdateAsync(_services.Region, _shutdown.Token).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException ||
                                           exception.InnerException is TimeoutException)
@@ -394,6 +382,7 @@ public sealed class V2LifecycleService : IDisposable
 
     public void Dispose()
     {
+        _services.LauncherChecked -= OnLauncherChecked;
         _shutdown.Cancel();
         _serverTimer.Dispose();
         _statusTimer.Dispose();

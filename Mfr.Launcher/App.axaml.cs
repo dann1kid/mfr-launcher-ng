@@ -1,4 +1,5 @@
-﻿using Avalonia;
+using System.Reflection;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
@@ -9,6 +10,9 @@ namespace Mfr.Launcher;
 
 public class App : Application
 {
+    internal static string BuildVersion { get; } = typeof(App).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -42,14 +46,10 @@ public class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // v2 stack composed up front; MainViewModel activates it only
-            // when the server actually answers /v2 — against v1 production the probe
-            // fails fast and everything stays on the v1 path
             var services = new Mfr.Core.Tasks.LauncherServices(
                 new Mfr.Core.Options.LauncherOptions
                 {
-                    // единственный источник версии — Directory.Build.props через сборку
-                    Version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0.0.0",
+                    Version = BuildVersion,
                 },
                 processRunner: PlatformServices.ProcessRunner);
             // keep-alive ping: мёртвое HTTP/2-соединение после резких отмен

@@ -239,6 +239,11 @@ paths:
     get:
       operationId: findActiveLauncherVersion
       summary: Идентификатор актуальной версии лаунчера
+      description: >-
+        Для Windows значение закреплено конфигурацией контура и от состояния
+        дистрибутивов в базе не зависит: это обязательная ступень обновления
+        выпущенного лаунчера (Р-086). Для остальных целевых ОС — открытый
+        дистрибутив из базы.
       parameters:
         - name: os
           in: query
@@ -351,6 +356,99 @@ paths:
         404:
           description: Not found
 
+  # Третья ревизия выдачи лаунчера: дистрибутив из одного объекта, без среды
+  # исполнения, с бетой по ведомости (Р-085, Р-086). Заведена новой ревизией,
+  # а не параметром второй: ответ второй требует `jdk` и `jdk_storage`, а бета
+  # на ней поменяла бы выдачу у выпущенных клиентов без их обновления.
+  /v3/launcher/version:
+    get:
+      operationId: findIssuedLauncherVersion
+      summary: Идентификатор версии лаунчера для этой установки
+      description: >-
+        Кому какая версия — решает сервер по ведомости беты: участник ведомости
+        получает дистрибутив своей целевой ОС в бете, если такой есть, иначе
+        открытый; остальные — только открытый. Бета может оказаться ниже
+        открытой версии и всё равно достаётся участнику. По ответу этого не
+        видно: клиент бету от открытой версии не отличает. Ответ зависит от
+        `X-Client-ID` и на границе не кешируется. Присутствие установки этот
+        путь не отмечает.
+      parameters:
+        - name: X-Client-ID
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: os
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - WINDOWS
+              - MAC_OS_ARM
+              - MAC_OS_X64
+              - LINUX_ARM
+              - LINUX_X64
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Version'
+        503:
+          description: >-
+            Этой установке под эту целевую ОС отдать нечего. Состояние
+            временное: запрос имеет смысл повторить
+
+  /v3/launcher/files:
+    get:
+      operationId: findLauncherDistribution
+      summary: Хост раздачи и дистрибутив лаунчера без среды исполнения для конкретной версии
+      description: >-
+        Дистрибутив ищется по паре «версия + целевая ОС» среди пригодных;
+        область видимости в отбор не входит, поэтому участник беты скачивает её
+        тем же путём, что и все. Присутствие установки этот путь не отмечает.
+      parameters:
+        - name: X-Client-ID
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: os
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - WINDOWS
+              - MAC_OS_ARM
+              - MAC_OS_X64
+              - LINUX_ARM
+              - LINUX_X64
+        - name: region
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - RU
+              - EU
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LauncherDistributionResponse'
+        404:
+          description: Not found
+
 components:
   schemas:
     GameSchemaResponse:
@@ -401,6 +499,32 @@ components:
         jdk_storage:
           type: string
           description: Путь к архиву среды исполнения
+
+    # Сумма и размер обязательны с первого дня: клиент проверяет файл до того,
+    # как заменить им себя, а добавленные позже они могли бы быть только
+    # необязательными, и проверка стала бы условной (Р-086).
+    LauncherDistributionResponse:
+      type: object
+      required:
+        - host
+        - launcher_storage
+        - sha256
+        - size
+      properties:
+        host:
+          type: string
+          description: Базовый адрес раздачи для выбранного региона
+        launcher_storage:
+          type: string
+          description: Путь к дистрибутиву лаунчера относительно `host`
+        sha256:
+          type: string
+          description: >-
+            sha256 дистрибутива, 64 шестнадцатеричных символа в нижнем регистре
+        size:
+          type: integer
+          format: int64
+          description: Размер дистрибутива в байтах
 
     Version:
       type: object

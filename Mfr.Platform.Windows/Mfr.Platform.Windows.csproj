@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Mfr.Platform.Shared\LauncherProcess.cs" Link="LauncherProcess.cs" />
     <ProjectReference Include="..\Mfr.Core\Mfr.Core.csproj" />
   </ItemGroup>
 </Project>

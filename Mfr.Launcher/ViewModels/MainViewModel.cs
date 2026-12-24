@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
@@ -56,9 +56,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _v2 = v2;
         GameVersion = _services.Paths.GameVersion;
         GamePath = _services.Paths.Root;
-        // the settings tab shows THIS build's version, not the wire-level
-        // compatibility string kept in LauncherOptions for server checks
-        LauncherVersion = typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+        LauncherVersion = App.BuildVersion;
         LauncherPath = AppContext.BaseDirectory;
     }
 
@@ -450,8 +448,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    // ── v2 activation: probe once, then the v2 lifecycle owns the state ──
-
     private bool _v2Active;
     private Mfr.Core.V2.V2LifecycleService? _v2Lifecycle;
 
@@ -474,7 +470,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // БТ-10.4: регион — сохранённый выбор или замер /ping — разрешается до пробы:
             // первый запрос уходит в выбранный регион, а не всегда в RU
             await Mfr.Core.V2.V2LifecycleService.ResolveRegionAsync(v2, CancellationToken.None).ConfigureAwait(false);
-            // a failed probe against the v1 production resolves fast (unknown hosts)
             channels = await v2.Api.GetChannels(v2.Region).ConfigureAwait(false);
         }
         catch (Exception)
@@ -971,7 +966,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     await ExecuteTask(new Mfr.Core.V2.GameInstallV2Task(v2), (t, ct) => t.Execute(null, ct), UpdateStatus.GAME_INSTALL);
                     return;
                 case UpdateStatus.LAUNCHER_UPDATE:
-                    await ExecuteTask(new Mfr.Core.V2.LauncherUpdateV2Task(v2), (t, ct) => t.Execute(null, ct), UpdateStatus.LAUNCHER_UPDATE);
+                    var update = new Mfr.Core.V2.LauncherUpdateV2Task(v2, PlatformServices.SelfUpdate);
+                    await ExecuteTask(update, (task, ct) => task.Execute(null, ct), UpdateStatus.LAUNCHER_UPDATE);
                     return;
             }
         }

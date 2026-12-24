@@ -2,30 +2,22 @@ using Mfr.Core.Platform;
 
 namespace Mfr.Platform.Windows;
 
-/// <summary>Замена exe in-place с .old-свапом — безопасно на Windows (файл можно переименовать).</summary>
 public sealed class WindowsSelfUpdate : IPlatformSelfUpdate
 {
     public void ReplaceAndRestart(string downloadedExePath)
     {
-        var executablePath = Environment.ProcessPath
-            ?? throw new InvalidOperationException("Не удалось определить путь клиента");
+        var executablePath = LauncherProcess.GetExecutablePath();
         var oldPath = executablePath + ".old";
-        try { File.Delete(oldPath); } catch (IOException) { }
-        File.Move(executablePath, oldPath);
+        File.Move(executablePath, oldPath, overwrite: true);
         try
         {
-            File.Copy(downloadedExePath, executablePath);
+            File.Move(downloadedExePath, executablePath);
+            LauncherProcess.Restart(executablePath);
         }
-        catch (Exception)
+        catch
         {
             File.Move(oldPath, executablePath, overwrite: true);
             throw;
         }
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = executablePath,
-            UseShellExecute = true,
-        });
-        Environment.Exit(0);
     }
 }
