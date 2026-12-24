@@ -12,12 +12,6 @@ public sealed record GameUpdateStatus(string CurrentVersion, string? ServerVersi
     public bool NeedUpdate => ServerVersion is not null && ServerVersion != CurrentVersion;
 }
 
-/// <summary>
-/// v2 application lifecycle: loads persisted
-/// state, restores the installed schema, and runs the online polling loops —
-/// region availability, compatibility lines, game/launcher update statuses.
-/// Exposes observable state for the UI layer.
-/// </summary>
 public sealed class V2LifecycleService : IDisposable
 {
     private readonly LauncherServicesV2 _services;
@@ -31,14 +25,13 @@ public sealed class V2LifecycleService : IDisposable
         services.LauncherChecked += OnLauncherChecked;
     }
 
-    private void OnLauncherChecked(string? launcherVersion)
+    private void OnLauncherChecked(string? launcherVersion, bool updateAvailable)
     {
         if (launcherVersion != ServerLauncherVersion)
         {
             ServerLauncherVersion = launcherVersion;
             LauncherVersionChanged?.Invoke(launcherVersion);
         }
-        var updateAvailable = LauncherVersions.IsStrictlyGreater(launcherVersion, _services.Core.Options.Version);
         if (updateAvailable != LauncherUpdateAvailable)
         {
             LauncherUpdateAvailable = updateAvailable;
@@ -215,11 +208,6 @@ public sealed class V2LifecycleService : IDisposable
         LocationChanged?.Invoke(region);
     }
 
-    /// <summary>
-    /// One pass of the hourly status refresh: channels, game version of the
-    /// selected line, freshest-line notice, launcher version
-    ///.
-    /// </summary>
     public async Task RefreshStatusesAsync()
     {
         if (_shutdown.IsCancellationRequested || !_onlineMode || !ServerConnection)
@@ -299,7 +287,7 @@ public sealed class V2LifecycleService : IDisposable
                 }
             }
 
-            await _services.CheckLauncherAsync(_services.Region, _shutdown.Token).ConfigureAwait(false);
+            await _services.GetLauncherUpdateAsync(_services.Region, _shutdown.Token).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException ||
                                           exception.InnerException is TimeoutException)

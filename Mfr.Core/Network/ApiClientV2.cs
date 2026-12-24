@@ -6,7 +6,6 @@ using Mfr.Protocol.Dto;
 
 namespace Mfr.Core.Network;
 
-/// <summary>Result of the active-version lookup: found / no such line / nothing published yet.</summary>
 public readonly record struct LineVersion(string? Id, LineVersionState State);
 
 public enum LineVersionState
@@ -16,11 +15,6 @@ public enum LineVersionState
     NothingYet,
 }
 
-/// <summary>
-/// v2 API client — compatibility lines, versions,
-/// manifest links, launcher schema and region ping. Client id travels in the
-/// X-Client-ID header. Transient failures retry up to five times.
-/// </summary>
 public sealed class ApiClientV2
 {
     private const int MaxRetries = 5;

@@ -1,3 +1,4 @@
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -9,9 +10,8 @@ namespace Mfr.Launcher;
 
 public class App : Application
 {
-    internal static string BuildVersion { get; } = System.Reflection.CustomAttributeExtensions
-        .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(App).Assembly)!
-        .InformationalVersion;
+    internal static string BuildVersion { get; } = typeof(App).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
 
     public override void Initialize()
     {
@@ -46,13 +46,9 @@ public class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // v2 stack composed up front; MainViewModel activates it only
-            // when the server actually answers /v2 — against v1 production the probe
-            // fails fast and everything stays on the v1 path
             var services = new Mfr.Core.Tasks.LauncherServices(
                 new Mfr.Core.Options.LauncherOptions
                 {
-                    // единственный источник версии — Directory.Build.props через сборку
                     Version = BuildVersion,
                 },
                 processRunner: PlatformServices.ProcessRunner);

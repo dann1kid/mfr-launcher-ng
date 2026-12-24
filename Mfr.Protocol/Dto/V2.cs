@@ -2,18 +2,16 @@ using System.Text.Json.Serialization;
 
 namespace Mfr.Protocol.Dto;
 
-/// <summary>v2 API DTOs of the dev-branch client (3.3.x), field names verbatim.</summary>
 public sealed record ChannelList(
     [property: JsonPropertyName("channels")] IReadOnlyList<ChannelDto> Channels);
 
 public sealed record ChannelDto(
     [property: JsonPropertyName("id")] string Id);
 
-/// <summary>`{ "id": "..." }` — active version id of a line / launcher.</summary>
 public sealed record VersionId(
     [property: JsonPropertyName("id")] string Id);
 
-/// <summary>`/v1/game/files` — links to the protobuf manifests.</summary>
+/// <summary>`/v1/game/files` — ссылки на манифесты.</summary>
 public sealed record GameSchemaResponse(
     [property: JsonPropertyName("host")] string Host,
     [property: JsonPropertyName("files")] string Files,
