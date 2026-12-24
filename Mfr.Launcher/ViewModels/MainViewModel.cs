@@ -460,48 +460,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             return _v2Active;
         }
-        if (_v2Active)
+        if (_v2Lifecycle is { } active)
         {
+            await active.PollAsync().ConfigureAwait(true);
+            RefreshV2Status();
             return true;
         }
-        IReadOnlyList<string> channels;
-        try
-        {
-            // БТ-10.4: регион — сохранённый выбор или замер /ping — разрешается до пробы:
-            // первый запрос уходит в выбранный регион, а не всегда в RU
-            await Mfr.Core.V2.V2LifecycleService.ResolveRegionAsync(v2, CancellationToken.None).ConfigureAwait(false);
-            channels = await v2.Api.GetChannels(v2.Region).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            Trace("v2 probe: server unreachable, will retry on next pass");
-            return false; // сервер недоступен — повтор по следующей инициализации
-        }
-
-        // БТ-8.2: линия вычисляется до первого запроса версии и до любой задачи.
-        // Неразборчивое сохранённое значение заменяет линия установленной игры,
-        // а без установленной игры — первая линия перечня сервера.
-        var repository = _services.Repository;
-        var savedLine = repository.GetProperty(Mfr.Core.Storage.PropertyKeys.SelectedBuild);
-        var savedParses = Mfr.Core.V2.VersionLine.IsLine(savedLine);
-        if (!savedParses)
-        {
-            var installedLine = Mfr.Core.V2.V2Manifests.TryLoadLocalSchema(_services)?.Version is { } installedVersion
-                ? Mfr.Core.V2.VersionLine.Of(installedVersion)
-                : null;
-            var effective = installedLine ?? channels.FirstOrDefault();
-            if (effective is not null)
-            {
-                repository.SetProperty(Mfr.Core.Storage.PropertyKeys.SelectedBuild, effective);
-                Trace($"v2 line resolved: saved='{savedLine}' -> '{effective}'");
-            }
-        }
-        if (channels.Count == 0)
-        {
-            // БТ-8.2: перечня нет — задачи, которым нужна линия, не запускаются
-            Trace("v2 activation: server returned no channels, offering nothing");
-        }
-
         _v2Active = true;
         var lifecycle = new Mfr.Core.V2.V2LifecycleService(v2);
         _v2Lifecycle = lifecycle;
@@ -535,7 +499,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 }
                 RebuildLines(builds);
                 SyncSelectedLine();
-                LinesEnabled = lifecycle.ServerConnection; // БТ-8.4: выбор линии доступен и до установки
+                RefreshV2Status();
             });
         lifecycle.LineAutoChanged += change =>
             Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
@@ -578,31 +542,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     RefreshV2Status();
                 }
             });
-        lifecycle.ServerConnectionChanged += online =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (!_v2Active)
-                {
-                    return;
-                }
-                LinesEnabled = online;
-                if (_taskRunning)
-                {
-                    return; // К-1.2: ход задачи важнее состояния связи
-                }
-                // БТ-10.3: недоступный сервер виден как недоступный, а не «Обновлений нет»
-                Description = online ? "" : "Сервер недоступен, повторяем подключение";
-                if (!online)
-                {
-                    Status = UpdateStatus.BLOCK;
-                }
-                else
-                {
-                    // восстановление связи: статусы перезапрашиваются сразу (БТ-10.3)
-                    _ = _v2Lifecycle?.RefreshStatusesAsync();
-                    RefreshV2Status();
-                }
-            });
+        lifecycle.ServerConnectionChanged += _ => Avalonia.Threading.Dispatcher.UIThread.Post(RefreshV2Status);
+        lifecycle.GameStatusRefreshed += () => Avalonia.Threading.Dispatcher.UIThread.Post(RefreshV2Status);
         lifecycle.GameVersionChanged += version =>
             Avalonia.Threading.Dispatcher.UIThread.Post(() => GameVersion = version);
         lifecycle.LocationChanged += region =>
@@ -614,33 +555,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 _syncingRegion = false;
             });
 
-        // радиокнопки отражают регион после его загрузки/замера (БТ-10: UI = факт)
-        _syncingRegion = true;
-        IsEuRegion = v2.Region == Mfr.Protocol.Dto.Region.EU;
-        IsRuRegion = !IsEuRegion;
-        _syncingRegion = false;
-
         Status = UpdateStatus.BLOCK;
         try
         {
-            await lifecycle.InitializeAsync().ConfigureAwait(false);
-            // после загрузки сохранённого региона/замера — синхронизировать радиокнопки
+            await lifecycle.InitializeAsync().ConfigureAwait(true);
             _syncingRegion = true;
-            IsEuRegion = v2.Region == Mfr.Protocol.Dto.Region.EU;
-            IsRuRegion = !IsEuRegion;
+            IsEuRegion = RegionEuEnabled && v2.Region == Mfr.Protocol.Dto.Region.EU;
+            IsRuRegion = RegionRuEnabled && v2.Region == Mfr.Protocol.Dto.Region.RU;
             _syncingRegion = false;
         }
         catch (Exception exception)
         {
             Trace($"v2 lifecycle init failed: {exception.Message}");
             // lifecycle failures keep the last known state; polling will recover
-        }
-
-        // страховка: линия всё ещё пуста — берём первую из перечня (самая свежая)
-        if (_services.Repository.GetProperty(Mfr.Core.Storage.PropertyKeys.SelectedBuild) is null &&
-            lifecycle.AvailableBuilds is { Count: > 0 } firstChannels)
-        {
-            _services.Repository.SetProperty(Mfr.Core.Storage.PropertyKeys.SelectedBuild, firstChannels[0]);
         }
 
         // v1→v2 with an existing game but no proto schema yet: re-detect applied
@@ -662,7 +589,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         RefreshV2Status();
-        LinesEnabled = lifecycle.ServerConnection;
+
         Trace($"v2 active: channels=[{string.Join(",", lifecycle.AvailableBuilds)}] " +
               $"schema={lifecycle.InstalledSchema?.Version ?? "none"} status={Status}");
         return true;
@@ -689,10 +616,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Status = UpdateStatus.DISABLE;
             return;
         }
+        LinesEnabled = lifecycle.ServerConnection && lifecycle.GameStatusAvailable && lifecycle.AvailableBuilds.Count > 0;
+        const string unavailable = "Сервер недоступен, повторяем подключение";
+        if (Description == unavailable) Description = "";
+        if (!lifecycle.ServerConnection || (!lifecycle.GameStatusAvailable && !lifecycle.LauncherUpdateAvailable))
+        {
+            Description = unavailable;
+            Status = UpdateStatus.BLOCK;
+            return;
+        }
         HeartUpdate = lifecycle.NewLineAvailable is not null || lifecycle.GameUpdate is { NeedUpdate: true };
         if (lifecycle.LauncherUpdateAvailable)
         {
             Status = UpdateStatus.LAUNCHER_UPDATE; // К-1: обновление клиента старше всего
+            return;
+        }
+        if (lifecycle.AvailableBuilds.Count == 0)
+        {
+            Status = UpdateStatus.DISABLE;
             return;
         }
         if (!lifecycle.GameInstalled)
@@ -1189,6 +1130,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Interlocked.Exchange(ref _lastProgressPost, now);
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
+            if (generation != Volatile.Read(ref _taskGeneration)) return;
             Progress = ProgressState.Enabled;
             Percent = percent;
             if (Status is UpdateStatus.BLOCK or UpdateStatus.RESUME)

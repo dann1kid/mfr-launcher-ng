@@ -1,23 +1,9 @@
-using Mfr.Core.Platform;
-
 namespace Mfr.Platform.Windows;
 
-public sealed class WindowsSelfUpdate : IPlatformSelfUpdate
+public sealed class WindowsSelfUpdate : LauncherProcess
 {
-    public void ReplaceAndRestart(string downloadedExePath)
+    protected override void PrepareExecutable(string path, string original)
     {
-        var executablePath = LauncherProcess.GetExecutablePath();
-        var oldPath = executablePath + ".old";
-        File.Move(executablePath, oldPath, overwrite: true);
-        try
-        {
-            File.Move(downloadedExePath, executablePath);
-            LauncherProcess.Restart(executablePath);
-        }
-        catch
-        {
-            File.Move(oldPath, executablePath, overwrite: true);
-            throw;
-        }
+        // На Windows файл запускается без изменения режима доступа.
     }
 }

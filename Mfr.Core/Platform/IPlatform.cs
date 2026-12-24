@@ -35,5 +35,11 @@ public interface IPlatformSingleInstance : IDisposable
 public interface IPlatformSelfUpdate
 {
     /// <summary>Заменить exe и перезапуститься. Реализация зависит от ОС (реестр, права, путь).</summary>
-    void ReplaceAndRestart(string downloadedExePath);
+    void ReplaceAndRestart(string downloadedExePath, byte[] sha256, CancellationToken ct);
+}
+
+public interface IPlatformUpdateHost : IPlatformSelfUpdate
+{
+    void ApplyUpdate(string[] args, Func<bool> acquireInstance, Action releaseInstance);
+    Task ConfirmStartupAsync();
 }

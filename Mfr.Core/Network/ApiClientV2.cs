@@ -73,7 +73,7 @@ public sealed class ApiClientV2
 
     public async Task<string?> GetLauncherVersion(Region region, CancellationToken ct = default)
     {
-        using var response = await GetWithRetriesAsync($"{Base(region)}/v3/launcher/version?os={Os}", ct).ConfigureAwait(false);
+        using var response = await GetWithRetriesAsync($"{Base(region)}/v3/launcher/version?os={Os}", ct, retryTimeout: true).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.ServiceUnavailable) return null;
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<VersionId>(cancellationToken: ct).ConfigureAwait(false))?.Id;
@@ -81,7 +81,7 @@ public sealed class ApiClientV2
 
     public Task<LauncherDistributionResponse> GetLauncherFiles(string version, Region region, CancellationToken ct = default) =>
         GetAsync<LauncherDistributionResponse>(
-            $"{Base(region)}/v3/launcher/files?os={Os}&version={Uri.EscapeDataString(version)}&region={region}", ct);
+            $"{Base(region)}/v3/launcher/files?os={Os}&version={Uri.EscapeDataString(version)}&region={region}", ct, distribution: true);
 
     /// <summary>Latency of a region in ms, or null when unreachable (5s timeouts).</summary>
     public async Task<int?> PingAsync(string baseUrl, CancellationToken ct = default)
@@ -137,9 +137,9 @@ public sealed class ApiClientV2
         }
     }
 
-    private async Task<T> GetAsync<T>(string url, CancellationToken ct)
+    private async Task<T> GetAsync<T>(string url, CancellationToken ct, bool distribution = false)
     {
-        var response = await GetWithRetriesAsync(url, ct).ConfigureAwait(false);
+        using var response = await GetWithRetriesAsync(url, ct, retryTimeout: distribution, retry503: distribution).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new ServerConnectionException($"HTTP {(int)response.StatusCode} от {url}");
@@ -148,7 +148,7 @@ public sealed class ApiClientV2
             ?? throw new ServerConnectionException($"Пустой ответ от {url}");
     }
 
-    private async Task<HttpResponseMessage> GetWithRetriesAsync(string url, CancellationToken ct)
+    private async Task<HttpResponseMessage> GetWithRetriesAsync(string url, CancellationToken ct, bool retryTimeout = false, bool retry503 = false)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -157,7 +157,7 @@ public sealed class ApiClientV2
                 var response = await _client.GetAsync(url, ct).ConfigureAwait(false);
                 // 503 "nothing published yet" is a legitimate answer for version lookups,
                 // everything else >=500 retries
-                if ((int)response.StatusCode >= 500 && response.StatusCode != HttpStatusCode.ServiceUnavailable && attempt < MaxRetries)
+                if ((int)response.StatusCode >= 500 && (retry503 || response.StatusCode != HttpStatusCode.ServiceUnavailable) && attempt < MaxRetries)
                 {
                     response.Dispose();
                     await Task.Delay(Backoff.Delay(attempt), ct).ConfigureAwait(false);
@@ -165,7 +165,9 @@ public sealed class ApiClientV2
                 }
                 return response;
             }
-            catch (Exception exception) when (exception is HttpRequestException or IOException && attempt < MaxRetries)
+            catch (Exception exception) when (attempt < MaxRetries && !ct.IsCancellationRequested &&
+                (exception is HttpRequestException or IOException ||
+                 retryTimeout && exception is OperationCanceledException { InnerException: TimeoutException }))
             {
                 await Task.Delay(Backoff.Delay(attempt), ct).ConfigureAwait(false);
             }

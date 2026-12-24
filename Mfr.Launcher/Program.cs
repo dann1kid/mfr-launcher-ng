@@ -10,18 +10,32 @@ internal static class Program
     private static EventWaitHandle? _showSignal;
 
     [STAThread]
-    public static void Main(string[] args)
+    public static void Main(string[] args) =>
+        Run(args, () => BuildAvaloniaApp().StartWithClassicDesktopLifetime(args));
+
+    internal static void Run(string[] args, Action startApplication)
     {
         System.AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             System.IO.File.AppendAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "crash.log"),
                 $"[{DateTime.Now:HH:mm:ss.fff}] {e.ExceptionObject}\n");
-        if (!AcquireSingleInstance(args.Contains("--after-update")))
-        {
-            return; // первый экземпляр уже работает — попросили его показаться и выходим
-        }
         try
         {
-            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            if (args.FirstOrDefault() == "--apply-update")
+            {
+                try
+                {
+                    PlatformServices.SelfUpdate.ApplyUpdate(args, () => AcquireSingleInstance(false), ReleaseInstance);
+                }
+                catch (Exception error)
+                {
+                    App.UpdateError = "Не удалось установить обновление. " + error.Message;
+                    startApplication();
+                }
+                return;
+            }
+
+            if (!AcquireSingleInstance(args.Contains("--after-update"))) return;
+            startApplication();
         }
         catch (Exception exception)
         {
@@ -31,10 +45,17 @@ internal static class Program
         }
         finally
         {
-            _showSignal?.Dispose();
-            _instanceMutex?.ReleaseMutex();
-            _instanceMutex?.Dispose();
+            ReleaseInstance();
         }
+    }
+
+    private static void ReleaseInstance()
+    {
+        _showSignal?.Dispose();
+        _showSignal = null;
+        _instanceMutex?.ReleaseMutex();
+        _instanceMutex?.Dispose();
+        _instanceMutex = null;
     }
 
     private static bool AcquireSingleInstance(bool afterUpdate)

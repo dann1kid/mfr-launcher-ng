@@ -10,6 +10,7 @@ namespace Mfr.Launcher;
 
 public class App : Application
 {
+    internal static string? UpdateError { get; set; }
     internal static string BuildVersion { get; } = typeof(App).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
 
@@ -46,6 +47,13 @@ public class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            if (UpdateError is { } message)
+            {
+                desktop.MainWindow = new MessageWindow("Ошибка обновления", message);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
             var services = new Mfr.Core.Tasks.LauncherServices(
                 new Mfr.Core.Options.LauncherOptions
                 {
@@ -102,6 +110,7 @@ public class App : Application
             }
 
             mainWindow.Show();
+            _ = PlatformServices.SelfUpdate.ConfirmStartupAsync();
 
             if (Environment.GetCommandLineArgs().Contains("--show-options"))
             {

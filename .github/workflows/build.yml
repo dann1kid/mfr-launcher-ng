@@ -19,8 +19,21 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet test Mfr.Protocol.Tests -c Release
 
+  self-update:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - shell: pwsh
+        run: ./deploy/self-update-test/run.ps1 -CheckTimeout
+
   build:
-    needs: [test]
+    needs: [test, self-update]
     strategy:
       matrix:
         include:

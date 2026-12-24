@@ -9,7 +9,7 @@ namespace Mfr.Launcher;
 public static class PlatformServices
 {
     public static IPlatformProcessRunner ProcessRunner { get; } = CreateProcessRunner();
-    public static IPlatformSelfUpdate SelfUpdate { get; } = CreateSelfUpdate();
+    public static IPlatformUpdateHost SelfUpdate { get; } = CreateSelfUpdate();
     public static IPlatformSingleInstance CreateSingleInstance(string folderTag) =>
         OperatingSystem.IsWindows()
             ? new Mfr.Platform.Windows.WindowsSingleInstance(folderTag)
@@ -20,7 +20,7 @@ public static class PlatformServices
             ? new Mfr.Platform.Windows.WindowsProcessRunner()
             : new Mfr.Platform.Linux.LinuxProcessRunner();
 
-    private static IPlatformSelfUpdate CreateSelfUpdate() =>
+    private static IPlatformUpdateHost CreateSelfUpdate() =>
         OperatingSystem.IsWindows()
             ? new Mfr.Platform.Windows.WindowsSelfUpdate()
             : new Mfr.Platform.Linux.LinuxSelfUpdate();

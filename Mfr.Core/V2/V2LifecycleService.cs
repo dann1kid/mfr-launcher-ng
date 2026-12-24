@@ -15,7 +15,7 @@ public sealed record GameUpdateStatus(string CurrentVersion, string? ServerVersi
 public sealed class V2LifecycleService : IDisposable
 {
     private readonly LauncherServicesV2 _services;
-    private readonly CancellationTokenSource _shutdown = new();
+    private volatile CancellationTokenSource _polling = new();
     private readonly System.Timers.Timer _serverTimer = new(TimeSpan.FromMinutes(5));
     private readonly System.Timers.Timer _statusTimer = new(TimeSpan.FromHours(1));
 
@@ -76,6 +76,7 @@ public sealed class V2LifecycleService : IDisposable
     }
 
     public event Action<bool>? ServerConnectionChanged;
+    public event Action? GameStatusRefreshed;
     public event Action<Region>? LocationChanged;
     public event Action<IReadOnlyList<string>>? AvailableBuildsChanged;
     public event Action<GameUpdateStatus?>? GameUpdateStatusChanged;
@@ -94,6 +95,7 @@ public sealed class V2LifecycleService : IDisposable
     public sealed record LineAutoChange(string OldLine, string NewLine, bool GameInstalled);
 
     public bool ServerConnection { get; private set; }
+    public bool GameStatusAvailable { get; private set; }
 
     /// <summary>К-3: в текущей линии временно нет выпуска — кнопке нечего предлагать.</summary>
     public bool LineHasNothing { get; private set; }
@@ -114,7 +116,8 @@ public sealed class V2LifecycleService : IDisposable
     {
         var repository = _services.Core.Repository;
 
-        await ResolveRegionAsync(_services, _shutdown.Token).ConfigureAwait(false);
+        if (_onlineMode)
+            await ResolveRegionAsync(_services, _polling.Token).ConfigureAwait(false);
 
         var knownBuilds = repository.GetProperty(PropertyKeys.KnownBuilds);
         if (!string.IsNullOrWhiteSpace(knownBuilds))
@@ -138,7 +141,7 @@ public sealed class V2LifecycleService : IDisposable
             InstalledSchema = schema;
             GameVersion = schema.Version;
             GameVersionChanged?.Invoke(GameVersion);
-            if (repository.GetProperty(PropertyKeys.SelectedBuild) is null)
+            if (!VersionLine.IsLine(repository.GetProperty(PropertyKeys.SelectedBuild)))
             {
                 var line = VersionLine.Of(schema.Version);
                 if (line is not null)
@@ -150,7 +153,7 @@ public sealed class V2LifecycleService : IDisposable
 
         // Elapsed — по сути async void: необработанное исключение валит процесс,
         // поэтому обработка таймеров идёт под своей страховкой
-        _serverTimer.Elapsed += (_, _) => _ = RunTimerPassAsync(CheckServerAsync);
+        _serverTimer.Elapsed += (_, _) => _ = RunTimerPassAsync(() => CheckServerAsync(refresh: false));
         _statusTimer.Elapsed += (_, _) => _ = RunTimerPassAsync(RefreshStatusesAsync);
         if (!_onlineMode)
         {
@@ -159,11 +162,7 @@ public sealed class V2LifecycleService : IDisposable
         _serverTimer.Start();
         _statusTimer.Start();
 
-        await CheckServerAsync().ConfigureAwait(false);
-        if (ServerConnection)
-        {
-            await RefreshStatusesAsync().ConfigureAwait(false);
-        }
+        await PollAsync().ConfigureAwait(false);
     }
 
     private async Task RunTimerPassAsync(Func<Task> pass)
@@ -178,9 +177,12 @@ public sealed class V2LifecycleService : IDisposable
         }
     }
 
-    private async Task CheckServerAsync()
+    public Task PollAsync() => CheckServerAsync(refresh: true);
+
+    private async Task CheckServerAsync(bool refresh)
     {
-        if (_shutdown.IsCancellationRequested || !_onlineMode)
+        var ct = _polling.Token;
+        if (ct.IsCancellationRequested || !_onlineMode)
         {
             return;
         }
@@ -188,12 +190,16 @@ public sealed class V2LifecycleService : IDisposable
         {
             // БТ-10.4: регион — сохранённый выбор; проверяем доступность только его
             var chosen = _services.Api.Base(_services.Region);
-            var online = await _services.Api.PingAsync(chosen, _shutdown.Token).ConfigureAwait(false) is not null;
+            var online = await _services.Api.PingAsync(chosen, ct).ConfigureAwait(false) is not null;
+            if (ct.IsCancellationRequested) return;
             if (online != ServerConnection)
             {
                 ServerConnection = online;
                 ServerConnectionChanged?.Invoke(online);
+                refresh = true;
             }
+            if (online && refresh)
+                await RefreshStatusesAsync().ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -208,12 +214,32 @@ public sealed class V2LifecycleService : IDisposable
         LocationChanged?.Invoke(region);
     }
 
-    public async Task RefreshStatusesAsync()
+    public Task RefreshStatusesAsync()
     {
-        if (_shutdown.IsCancellationRequested || !_onlineMode || !ServerConnection)
+        var ct = _polling.Token;
+        if (ct.IsCancellationRequested || !_onlineMode || !ServerConnection)
         {
-            return;
+            return Task.CompletedTask;
         }
+        // БТ-9.5: повторы и таймауты игровых запросов не задерживают проверку клиента.
+        return Task.WhenAll(RefreshLauncherAsync(ct), RefreshGameAsync(ct));
+    }
+
+    private async Task RefreshLauncherAsync(CancellationToken ct)
+    {
+        try
+        {
+            await _services.GetLauncherUpdateAsync(_services.Region, ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Сбой связи сохраняет результат последней проверки до следующего опроса.
+        }
+    }
+
+    private async Task RefreshGameAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return;
         // GameInstalled мог быть записан задачей — перечитываем (фикс: кнопка
         // «Установить игру» после частично успешной установки)
         var persistedInstalled = _services.Core.Repository.GetProperty(PropertyKeys.NewReleaseInstalled) is not null ||
@@ -226,7 +252,8 @@ public sealed class V2LifecycleService : IDisposable
         try
         {
             var repository = _services.Core.Repository;
-            var channels = await _services.Api.GetChannels(_services.Region, _shutdown.Token).ConfigureAwait(false);
+            var channels = await _services.Api.GetChannels(_services.Region, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) return;
             if (!channels.SequenceEqual(AvailableBuilds))
             {
                 AvailableBuilds = channels;
@@ -236,11 +263,18 @@ public sealed class V2LifecycleService : IDisposable
 
             // К-2/К-3 решает ответ на запрос версии текущей линии — и без установленной
             // игры: иначе снятая линия не распознаётся до падения установки в неё (К-2.2.б)
-            var selectedLine = repository.GetProperty(PropertyKeys.SelectedBuild)
-                ?? (InstalledSchema is not null ? VersionLine.Of(InstalledSchema.Version) : null);
+            var selectedLine = repository.GetProperty(PropertyKeys.SelectedBuild);
+            if (!VersionLine.IsLine(selectedLine))
+            {
+                // БТ-8.2: первый успешный перечень может прийти уже после запуска.
+                selectedLine = VersionLine.Of(InstalledSchema?.Version) ?? channels.FirstOrDefault();
+                if (selectedLine is not null)
+                    repository.SetProperty(PropertyKeys.SelectedBuild, selectedLine);
+            }
             if (selectedLine is not null)
             {
-                var result = await _services.Api.GetGameVersion(selectedLine, _services.Region, _shutdown.Token).ConfigureAwait(false);
+                var result = await _services.Api.GetGameVersion(selectedLine, _services.Region, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return;
                 LineHasNothing = result.State == LineVersionState.NothingYet;
                 if (GameInstalled && InstalledSchema is not null && result.State == LineVersionState.Found && result.Id is not null)
                 {
@@ -287,18 +321,18 @@ public sealed class V2LifecycleService : IDisposable
                 }
             }
 
-            await _services.GetLauncherUpdateAsync(_services.Region, _shutdown.Token).ConfigureAwait(false);
+            GameStatusAvailable = true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException ||
                                           exception.InnerException is TimeoutException)
         {
-            // a failed refresh — including an HTTP timeout, which is a connection error
-            // and not a player pause — retries on the next tick
+            GameStatusAvailable = false;
         }
         catch (OperationCanceledException)
         {
-            // выключение клиента
+            return;
         }
+        GameStatusRefreshed?.Invoke();
     }
 
     /// <summary>Called after a successful install/update: refresh the local schema state.</summary>
@@ -357,24 +391,23 @@ public sealed class V2LifecycleService : IDisposable
         _services.Core.Repository.SetProperty(PropertyKeys.Location, region.ToString());
         LocationChanged?.Invoke(region);
         ServerConnection = false;
-        await CheckServerAsync().ConfigureAwait(false);
-        if (ServerConnection)
-        {
-            await RefreshStatusesAsync().ConfigureAwait(false);
-        }
+        await PollAsync().ConfigureAwait(false);
     }
 
     /// <summary>Offline mode stops all server polling.</summary>
     public void SetOnlineMode(bool online)
     {
+        if (online == _onlineMode) return;
         _onlineMode = online;
         if (online)
         {
+            _polling = new();
             _serverTimer.Start();
             _statusTimer.Start();
         }
         else
         {
+            _polling.Cancel();
             _serverTimer.Stop();
             _statusTimer.Stop();
         }
@@ -383,7 +416,7 @@ public sealed class V2LifecycleService : IDisposable
     public void Dispose()
     {
         _services.LauncherChecked -= OnLauncherChecked;
-        _shutdown.Cancel();
+        _polling.Cancel();
         _serverTimer.Dispose();
         _statusTimer.Dispose();
     }
